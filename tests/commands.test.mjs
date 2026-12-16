@@ -68,3 +68,55 @@ test('全量 /农场 指令集成测试、OneBot 发图桩与原子双备份损�
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('缺少 @resvg/resvg-js 时 /农场 降级文字战报，且 setupGuide 符合方案 1 与真实连通性检测', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cat-farm-v101-'));
+  try {
+    const storage = createFarmStorage({ dataDir: tmpDir });
+    const handler = createFarmCommandHandler({
+      storage,
+      nowFn: () => new Date('2026-12-17T01:40:00+08:00').getTime(),
+      renderPngImpl: () => {
+        const err = new Error('missing resvg');
+        err.code = 'RESVG_MISSING';
+        throw err;
+      },
+    });
+
+    const ownerQqCtx = {
+      sessionKey: 'qq:private:123456',
+      kind: 'private',
+      userId: '123456',
+      isOwner: true,
+      config: { farmName: '降级测试园', onebotHttpUrl: 'http://127.0.0.1:3000' },
+    };
+    const res = await handler.handleCommand({ ...ownerQqCtx, args: '' });
+    assert.equal(res.handled, true);
+    assert.equal(res.photoSent, false);
+    assert.equal(res.resvgMissing, true);
+    assert.match(res.reply, /@resvg\/resvg-js/);
+    assert.match(res.reply, /降级测试园/);
+
+    const ext = createCatFarmExtension({
+      storageDir: tmpDir,
+      fetchImpl: async () => {
+        throw new Error('connect ECONNREFUSED');
+      },
+    });
+    assert.equal(ext.version, '1.0.1');
+    assert.equal(ext.capabilities.includes('process'), false);
+
+    const guide = await ext.setupGuide({ config: { onebotHttpUrl: 'http://127.0.0.1:1', webUiPort: 0 } });
+    assert.ok(guide.steps[0].url.startsWith('http://127.0.0.1:'));
+    assert.equal(guide.steps[0].command, guide.steps[0].url);
+    assert.match(guide.steps[0].detail, /4×5/);
+    assert.match(guide.steps[0].detail, /复制/);
+    assert.doesNotMatch(guide.steps[0].detail, /4×4|撸猫/);
+
+    const onebotChk = guide.checks.find((c) => c.id === 'onebot-http');
+    assert.equal(onebotChk?.status, 'warn');
+    assert.ok(guide.checks.some((c) => c.id === 'resvg-renderer'));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
