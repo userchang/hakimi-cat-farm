@@ -166,3 +166,89 @@ test('自然语言意图识别与 QQ 群聊零干扰硬隔离', async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('onBeforeWake 按 QQ 主人私聊与农场话题门控注入 extraPrompt 并标记猫猫已读', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'catfarm-wake-'));
+  try {
+    const ext = createCatFarmExtension({ storageDir: tmpDir });
+    const cfg = { farmName: '测试小菜园' };
+
+    // 先在控制台写一条留言，确保存在主人未读日志
+    await ext.actions.uiAction.run({
+      config: cfg,
+      payload: { type: 'note', text: '帮我看看农场' },
+    });
+
+    // 1. 普通闲聊：不注入 extraPrompt，且日志仍保持猫猫未读
+    const chatRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      config: cfg,
+      isOwnerSession: true,
+      recentUserText: '今天晚饭吃什么',
+    });
+    assert.equal(chatRes.skip, false);
+    assert.equal(chatRes.extraPrompt, undefined);
+
+    // 2. 群聊 / 微信 / 非主人私聊即使提到农场也绝不注入
+    const grpRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:group:123456',
+      reason: 'qq:new_messages',
+      config: cfg,
+      isOwnerSession: false,
+      recentUserText: '基米给你装的农场看见了吗',
+    });
+    assert.equal(grpRes.extraPrompt, undefined);
+
+    const wechatRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'wechat:private:abc',
+      reason: 'wechat:new_messages',
+      config: cfg,
+      isOwnerSession: true,
+      recentUserText: '基米给你装的农场看见了吗',
+    });
+    assert.equal(wechatRes.extraPrompt, undefined);
+
+    const nonOwnerRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:999999',
+      reason: 'qq:new_messages',
+      config: cfg,
+      isOwnerSession: false,
+      recentUserText: '基米给你装的农场看见了吗',
+    });
+    assert.equal(nonOwnerRes.extraPrompt, undefined);
+
+    // 3. QQ 主人私聊提到农场/自定义农场名：注入精简 extraPrompt 并自动标记 readByCat = true
+    const farmRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      config: cfg,
+      isOwnerSession: true,
+      recentUserText: '基米给你装的农场看见了吗',
+    });
+    assert.equal(farmRes.skip, false);
+    assert.equal(typeof farmRes.extraPrompt, 'string');
+    assert.ok(farmRes.extraPrompt.length <= 420);
+    assert.match(farmRes.extraPrompt, /猫猫农场\(cat-farm\)/);
+    assert.match(farmRes.extraPrompt, /帮我看看农场/);
+
+    const stAfter = await ext.actions.uiState.run({ config: cfg });
+    assert.equal(countUnreadLogs(stAfter.state, 'cat'), 0);
+
+    // 4. 支持自定义农场名称直接触发话题门控
+    await ext.actions.uiAction.run({
+      config: cfg,
+      payload: { type: 'rename', name: '向阳草莓屋' },
+    });
+    const customNameRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      config: cfg,
+      isOwnerSession: true,
+      recentUserText: '向阳草莓屋今天怎么样了',
+    });
+    assert.match(customNameRes.extraPrompt || '', /向阳草莓屋/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

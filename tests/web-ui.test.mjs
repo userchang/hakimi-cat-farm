@@ -123,6 +123,21 @@ test('可互动 Web UI 服务：Token 鉴权、全量交互操作落盘与 PNG �
     const posterAct = await ext.actions.uiPoster.run({ config: {} });
     assert.equal(posterAct.ok, true);
     assert.match(posterAct.dataUrl, /^data:image\/png;base64,/);
+
+    // 8. 验证 v1.1.0 通用扩展沙箱面板 uiPanelHtml 与 setupGuide.panelAction
+    const panelRes = await ext.actions.uiPanelHtml.run({ config: { farmName: '测试', webUiPort: 0 } });
+    assert.equal(panelRes.ok, true);
+    assert.match(panelRes.html, /hakimi-ext-action/);
+    assert.match(panelRes.html, /postMessage/);
+    const scriptMatches = [...panelRes.html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    assert.ok(scriptMatches.length >= 2);
+    for (const m of scriptMatches) {
+      assert.doesNotThrow(() => new Function(m[1]));
+    }
+    const guide = await ext.setupGuide({ config: { farmName: '测试', webUiPort: 0 } });
+    assert.equal(guide.panelAction, 'uiPanelHtml');
+    assert.equal(guide.panelHeight, 760);
+    assert.match(guide.panelTitle, /互动花园工作台/);
   } finally {
     await ui.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
