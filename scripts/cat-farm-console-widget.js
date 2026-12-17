@@ -178,6 +178,7 @@ async function openLocalLoopbackInBrowser(targetUrl, onFeedback) {
       openPanel: '', // '' | 'shop' | 'facility' | 'collection' | 'logs' | 'poster'
       shopTab: 'buy', // 'buy' | 'sell'
       logFilter: 'all',
+      selectedLogIds: new Set(),
       transplantFrom: '',
       editingName: false,
       nameDraft: '',
@@ -571,38 +572,84 @@ async function openLocalLoopbackInBrowser(targetUrl, onFeedback) {
       } else if (uiState.openPanel === 'logs') {
         panelTitle = '📒 主人与猫猫的共同日志';
         const allLogs = Array.isArray(d.logs) ? d.logs : [];
+        const unreadOwnerCnt = Number(d.unreadLogsForOwner) || 0;
+        const unreadCatCnt = Number(d.unreadLogsForCat) || 0;
+        const unreadOwnerIds = new Set(
+          allLogs.filter((it) => it && !it.readByOwner && it.id).map((it) => String(it.id)),
+        );
+        for (const sid of [...uiState.selectedLogIds]) {
+          if (!unreadOwnerIds.has(sid)) uiState.selectedLogIds.delete(sid);
+        }
         const filter = uiState.logFilter || 'all';
         const filtered = filter === 'unread'
           ? allLogs.filter((item) => !item.readByOwner)
-          : (filter === 'all' ? allLogs : allLogs.filter((item) => item.actor === filter));
+          : (filter === 'cat_unread'
+            ? allLogs.filter((item) => !item.readByCat)
+            : (filter === 'all' ? allLogs : allLogs.filter((item) => item.actor === filter)));
+        const visibleSlice = filtered.slice(0, 30);
+        const visibleUnreadIds = visibleSlice.filter((it) => !it.readByOwner && it.id).map((it) => String(it.id));
+        const allVisibleSelected = visibleUnreadIds.length > 0
+          && visibleUnreadIds.every((id) => uiState.selectedLogIds.has(id));
         const actorMap = {
           owner: { label: '主人', icon: '🧑', color: '#38bdf8' },
           cat: { label: '猫猫', icon: '🐱', color: '#f59e0b' },
           farm: { label: '农场', icon: '🌿', color: '#22c55e' },
         };
-        const unreadOwnerCnt = Number(d.unreadLogsForOwner) || 0;
         const filterBtns = [
           { id: 'all', label: `全部 (${allLogs.length})` },
           { id: 'unread', label: `未读 (${unreadOwnerCnt})` },
+          { id: 'cat_unread', label: `🐱 猫未读 (${unreadCatCnt})` },
           { id: 'owner', label: '主人' },
           { id: 'cat', label: '猫猫' },
           { id: 'farm', label: '农场' },
         ].map((f) => `<button type="button" class="small ${filter === f.id ? 'primary' : ''}" data-cf-log-filter="${f.id}">${f.label}</button>`).join('');
-        const logRows = !filtered.length
+        const logRows = !visibleSlice.length
           ? '<div class="meta" style="margin-top:8px">暂时还没有符合条件的记录～</div>'
-          : `<div class="cf-list" style="display:flex;flex-direction:column;gap:6px">${filtered.slice(0, 30).map((it) => {
+          : `<div class="cf-list" style="display:flex;flex-direction:column;gap:6px">${visibleSlice.map((it) => {
               const info = actorMap[it.actor] || { label: it.actor || '记录', icon: '📝', color: '#94a3b8' };
               const tsVal = it.at || it.ts;
               const tsStr = tsVal ? new Date(tsVal).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
               const actTag = it.actionTag || '📝 动态';
-              const readBadge = !it.readByOwner
-                ? '<span class="cf-pill y" style="font-size:10px">🔴 未读</span>'
-                : (it.actor === 'owner' && !it.readByCat
-                  ? '<span class="cf-pill b" style="font-size:10px">🐱 猫未读</span>'
-                  : '<span class="cf-pill g" style="font-size:10px">✓ 已读</span>');
-              return `<div class="cf-item"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap"><span style="font-size:12px"><strong style="color:${info.color}">${info.icon} ${esc(info.label)}</strong> <span class="cf-pill" style="font-size:10px;padding:1px 6px">${esc(actTag)}</span> ${esc(it.summary || '')}</span><span class="row" style="gap:4px">${readBadge}<span class="meta">${esc(tsStr)} · ${esc(it.source || '')}</span></span></div></div>`;
+              const logId = String(it.id || '');
+              const seqLabel = it.seq ? `#${it.seq}` : '';
+              const readBadge = !it.readByOwner && !it.readByCat
+                ? '<span class="cf-pill y" style="font-size:10px">🔴 主人未读</span><span class="cf-pill b" style="font-size:10px">🐱 猫未读</span>'
+                : (!it.readByOwner
+                  ? '<span class="cf-pill y" style="font-size:10px">🔴 主人未读</span>'
+                  : (!it.readByCat
+                    ? '<span class="cf-pill b" style="font-size:10px">🐱 猫未读</span>'
+                    : '<span class="cf-pill g" style="font-size:10px">✓ 双方已读</span>'));
+              const selectBox = !it.readByOwner && logId
+                ? `<input type="checkbox" data-cf-log-select="${esc(logId)}" ${uiState.selectedLogIds.has(logId) ? 'checked' : ''} style="cursor:pointer;margin-right:4px;vertical-align:middle" />`
+                : '';
+              const markOneBtn = !it.readByOwner && logId
+                ? `<button type="button" class="small" data-cf-cmd="mark-one-read" data-log-id="${esc(logId)}">✓ 已读</button>`
+                : '';
+              return [
+                '<div class="cf-item"><div class="row" style="justify-content:space-between;gap:8px;flex-wrap:wrap">',
+                `<span style="font-size:12px">${selectBox}${seqLabel ? `<span class="cf-pill" style="font-size:10px;padding:1px 5px">${esc(seqLabel)}</span> ` : ''}<strong style="color:${info.color}">${info.icon} ${esc(info.label)}</strong> <span class="cf-pill" style="font-size:10px;padding:1px 6px">${esc(actTag)}</span> ${esc(it.summary || '')}</span>`,
+                `<span class="row" style="gap:4px">${readBadge}${markOneBtn}<span class="meta">${esc(tsStr)} · ${esc(it.source || '')}</span></span>`,
+                '</div></div>',
+              ].join('');
             }).join('')}</div>`;
-        panelBodyHtml = `<div class="cf-box"><div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px"><div class="row" style="gap:6px;flex-wrap:wrap">${filterBtns}</div>${unreadOwnerCnt > 0 ? '<button type="button" class="small primary" data-cf-act="mark_logs_read">✅ 全部标已读</button>' : '<span class="meta">✓ 已全部阅读</span>'}</div><div class="row" style="gap:6px;flex-wrap:wrap"><input type="text" class="cf-inline-input" style="flex:1;min-width:160px" maxlength="60" data-cf-note-input placeholder="给猫猫和自己留一句小记（1–60字）" value="${esc(uiState.noteDraft)}" /><button type="button" class="small primary" data-cf-cmd="note-submit">✏️ 记一笔</button></div>${logRows}</div>`;
+        const toolbarReadBtns = unreadOwnerCnt > 0
+          ? [
+              visibleUnreadIds.length > 0
+                ? `<button type="button" class="small" data-cf-cmd="toggle-select-unread-logs">${allVisibleSelected ? '取消全选' : '全选当前未读'}</button>`
+                : '',
+              uiState.selectedLogIds.size > 0
+                ? `<button type="button" class="small primary" data-cf-cmd="mark-selected-read">☑️ 标选中已读 (${uiState.selectedLogIds.size})</button>`
+                : '',
+              '<button type="button" class="small primary" data-cf-act="mark_logs_read">✅ 全部标已读</button>',
+            ].join(' ')
+          : '<span class="meta">✓ 主人已全部阅读</span>';
+        panelBodyHtml = [
+          '<div class="cf-box">',
+          `<div class="row" style="justify-content:space-between;flex-wrap:wrap;gap:6px"><div class="row" style="gap:6px;flex-wrap:wrap">${filterBtns}</div><div class="row" style="gap:6px;flex-wrap:wrap">${toolbarReadBtns}</div></div>`,
+          `<div class="row" style="gap:6px;flex-wrap:wrap"><input type="text" class="cf-inline-input" style="flex:1;min-width:160px" maxlength="60" data-cf-note-input placeholder="给猫猫和自己留一句小记（1–60字）" value="${esc(uiState.noteDraft)}" /><button type="button" class="small primary" data-cf-cmd="note-submit">✏️ 记一笔</button></div>`,
+          logRows,
+          '</div>',
+        ].join('');
       } else if (uiState.openPanel === 'poster') {
         panelTitle = '📸 实拍海报与定时条件巡园';
         const ec = d.effectiveConfig || {};
@@ -790,6 +837,18 @@ async function openLocalLoopbackInBrowser(targetUrl, onFeedback) {
       void runUiAction('note', { text: txt });
     }
 
+    hostEl.addEventListener('change', (ev) => {
+      const selEl = ev.target.closest?.('[data-cf-log-select]');
+      if (selEl) {
+        const logId = String(selEl.dataset.cfLogSelect || '');
+        if (logId) {
+          if (selEl.checked) uiState.selectedLogIds.add(logId);
+          else uiState.selectedLogIds.delete(logId);
+          render();
+        }
+      }
+    });
+
     hostEl.addEventListener('input', (ev) => {
       if (ev.target.matches?.('[data-cf-rename-input]')) uiState.nameDraft = ev.target.value;
       else if (ev.target.matches?.('[data-cf-note-input]')) uiState.noteDraft = ev.target.value;
@@ -948,6 +1007,33 @@ async function openLocalLoopbackInBrowser(targetUrl, onFeedback) {
           render();
         } else if (cmd === 'note-submit') {
           submitInlineNote();
+        } else if (cmd === 'mark-one-read') {
+          const logId = String(cmdBtn.dataset.logId || '').trim();
+          if (logId) {
+            uiState.selectedLogIds.delete(logId);
+            void runUiAction('mark_logs_read', { reader: 'owner', ids: [logId] });
+          }
+        } else if (cmd === 'mark-selected-read') {
+          const ids = [...uiState.selectedLogIds].filter(Boolean);
+          if (ids.length > 0) {
+            uiState.selectedLogIds.clear();
+            void runUiAction('mark_logs_read', { reader: 'owner', ids });
+          }
+        } else if (cmd === 'toggle-select-unread-logs') {
+          const allLogs = Array.isArray(uiState.data?.logs) ? uiState.data.logs : [];
+          const filter = uiState.logFilter || 'all';
+          const filtered = filter === 'unread'
+            ? allLogs.filter((item) => !item.readByOwner)
+            : (filter === 'cat_unread'
+              ? allLogs.filter((item) => !item.readByCat)
+              : (filter === 'all' ? allLogs : allLogs.filter((item) => item.actor === filter)));
+          const visIds = filtered.slice(0, 30).filter((it) => !it.readByOwner && it.id).map((it) => String(it.id));
+          const allSel = visIds.length > 0 && visIds.every((id) => uiState.selectedLogIds.has(id));
+          for (const id of visIds) {
+            if (allSel) uiState.selectedLogIds.delete(id);
+            else uiState.selectedLogIds.add(id);
+          }
+          render();
         } else if (cmd === 'send-qq') {
           const qqInp = hostEl.querySelector('[data-cf-qq-input]');
           const qq = String(qqInp ? qqInp.value : (uiState.qqDraft || uiState.data?.effectiveConfig?.ownerQqForWebPhoto || '')).trim();

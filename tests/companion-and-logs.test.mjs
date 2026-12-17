@@ -7,10 +7,11 @@ import { classifySystemMood, nudgeSystemMood, readSystemMood } from '../src/comp
 import { buildCatCaption } from '../src/commands/persona.mjs';
 import { createFarmCommandHandler } from '../src/commands/router.mjs';
 import { addFarmNote, feedCatnip, harvestCrops } from '../src/engine/actions.mjs';
-import { appendFarmLog, formatFarmLogsForCat, formatFarmLogsText, MAX_FARM_LOGS, queryFarmLogs } from '../src/engine/logs.mjs';
+import { appendFarmLog, countUnreadLogs, formatFarmLogsForCat, formatFarmLogsText, markLogsRead, MAX_FARM_LOGS, parseLogSeqList, queryFarmLogs } from '../src/engine/logs.mjs';
 import { createInitialFarmState, normalizeFarmState } from '../src/engine/state.mjs';
 import { buildFarmPosterSvg } from '../src/render/poster-svg.mjs';
 import { createFarmStorage } from '../src/storage.mjs';
+import { createCatFarmExtension } from '../index.mjs';
 
 test('系统内置心情桥接：8 档分类、半衰期衰减、品质加成及负向零惩罚', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cat-farm-mood-'));
@@ -223,4 +224,183 @@ test('去除「橘团子」固定称呼与固定配文模板，及 UI 无 window
   assert.doesNotMatch(clientJs, /橘团子/);
   assert.match(clientJs, /renameInput/);
   assert.match(clientJs, /noticeSlot/);
+  assert.match(clientJs, /data-log-select/);
+  assert.match(clientJs, /mark-one-read/);
+  assert.match(clientJs, /mark-selected-read/);
+  assert.match(clientJs, /'ai-reply'/);
+  assert.match(clientJs, /cat_unread/);
+
+  const widgetJs = fs.readFileSync(new URL('../scripts/cat-farm-console-widget.js', import.meta.url), 'utf8');
+  assert.match(widgetJs, /data-cf-log-select/);
+  assert.match(widgetJs, /mark-one-read/);
+  assert.match(widgetJs, /mark-selected-read/);
+});
+
+test('双向日志选择性已读：主人 UI/QQ 单条多选已读 + 猫猫读取/勾选已读/留言闭环', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'catfarm-log-read-'));
+  const t0 = new Date('2026-12-17T15:00:00+08:00').getTime();
+
+  try {
+    // 1. 引擎 parseLogSeqList 与 markLogsRead 按 ids/seqs 选择性标记
+    assert.deepEqual(parseLogSeqList(['#2', '4, 6', '2、8']), [2, 4, 6, 8]);
+    const st = createInitialFarmState({ farmName: '选择已读园', nowMs: t0 });
+    const l1 = appendFarmLog(st, { actor: 'cat', source: 'ai-patrol', action: 'water', summary: '猫猫浇水1', nowMs: t0 + 1000 });
+    const l2 = appendFarmLog(st, { actor: 'cat', source: 'ai-patrol', action: 'harvest', summary: '猫猫收获2', nowMs: t0 + 2000 });
+    const l3 = appendFarmLog(st, { actor: 'owner', source: 'qq', action: 'note', summary: '主人留言3', nowMs: t0 + 3000 });
+    const l4 = appendFarmLog(st, { actor: 'farm', source: 'sim', action: 'grow', summary: '菜园生长4', nowMs: t0 + 4000 });
+
+    assert.equal(countUnreadLogs(st, 'owner'), 3); // l1, l2, l4
+    assert.equal(countUnreadLogs(st, 'cat'), 2); // l3, l4
+
+    assert.equal(markLogsRead(st, 'owner', { ids: [l2.id] }), 1);
+    assert.equal(l2.readByOwner, true);
+    assert.equal(l1.readByOwner, false);
+    assert.equal(l4.readByOwner, false);
+    assert.equal(countUnreadLogs(st, 'owner'), 2);
+
+    assert.equal(markLogsRead(st, 'cat', { seqs: [l3.seq] }), 1);
+    assert.equal(l3.readByCat, true);
+    assert.equal(l4.readByCat, false);
+    assert.equal(countUnreadLogs(st, 'cat'), 1);
+
+    // 2. 扩展全链路：uiAction 多选标记 + /农场 日志 未读/已读 <编号> + onBeforeWake/onAfterReply 猫猫标已读与留言
+    const sentTexts = [];
+    const ext = createCatFarmExtension({
+      storageDir: tmpDir,
+      nowFn: () => t0,
+      fetchImpl: async (_url, init) => {
+        if (init?.body) {
+          const payload = JSON.parse(init.body);
+          if (payload?.message) {
+            const msgStr = Array.isArray(payload.message)
+              ? payload.message.map((seg) => seg?.data?.text || '').join('')
+              : String(payload.message);
+            if (msgStr) sentTexts.push(msgStr);
+          }
+        }
+        return { ok: true, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 99 } }) };
+      },
+    });
+    const cfg = { farmName: '选择已读园', onebotHttpUrl: 'http://127.0.0.1:3000' };
+
+    // 主人写 2 条主人留言（猫未读 #1, #2），再注入 2 条猫巡园日志（主人未读 #3, #4）
+    await ext.actions.uiAction.run({ config: cfg, payload: { type: 'note', text: '帮我看草莓' } });
+    await ext.actions.uiAction.run({ config: cfg, payload: { type: 'note', text: '记得补水' } });
+    const loadedState = ext.actions.uiState.run({ config: cfg });
+    const stBefore = (await loadedState).state;
+    // 通过控制台动作产生一条猫猫/菜园相关记录给主人选择性标已读
+    const storageDirect = createFarmStorage({ dataDir: tmpDir });
+    const directLoaded = storageDirect.loadOwnerFarm({ farmNameFallback: '选择已读园', nowMs: t0 });
+    const catLogA = appendFarmLog(directLoaded.state, { actor: 'cat', source: 'ai-patrol', action: 'water', summary: '猫巡园浇水A', nowMs: t0 + 10_000 });
+    const catLogB = appendFarmLog(directLoaded.state, { actor: 'cat', source: 'ai-patrol', action: 'harvest', summary: '猫巡园收获B', nowMs: t0 + 20_000 });
+    const farmLogC = appendFarmLog(directLoaded.state, { actor: 'farm', source: 'sim', action: 'grow', summary: '草莓长好了C', nowMs: t0 + 30_000 });
+    storageDirect.saveOwnerFarm(directLoaded.state);
+
+    assert.ok(stBefore.farmName);
+    // 2a. uiAction 仅标记选中的 1 条主人未读，其余两条保持未读
+    const uiMarkOne = await ext.actions.uiAction.run({
+      config: cfg,
+      payload: { type: 'mark_logs_read', reader: 'owner', ids: [catLogA.id] },
+    });
+    assert.equal(uiMarkOne.ok, true);
+    assert.equal(uiMarkOne.statePayload.unreadLogsForOwner, 2);
+    const logsAfterOne = uiMarkOne.statePayload.logs;
+    assert.equal(logsAfterOne.find((x) => x.id === catLogA.id)?.readByOwner, true);
+    assert.equal(logsAfterOne.find((x) => x.id === catLogB.id)?.readByOwner, false);
+    assert.equal(logsAfterOne.find((x) => x.id === farmLogC.id)?.readByOwner, false);
+
+    // 2b. QQ /农场 日志 未读 不清空未读，且展示 #编号
+    const qqCtx = {
+      sessionKey: 'qq:private:2032740452',
+      kind: 'private',
+      userId: '2032740452',
+      isOwner: true,
+      config: cfg,
+      args: '日志 未读',
+    };
+    const rUnread = await ext.commands['/农场'](qqCtx);
+    assert.equal(rUnread.handled, true);
+    assert.match(rUnread.reply, new RegExp(`#${catLogB.seq}`));
+    assert.match(rUnread.reply, new RegExp(`#${farmLogC.seq}`));
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForOwner, 2);
+
+    // 2c. QQ /农场 日志 已读 <编号> 只标选定编号
+    const rReadOne = await ext.commands['/农场']({ ...qqCtx, args: `日志 已读 ${catLogB.seq}` });
+    assert.equal(rReadOne.handled, true);
+    assert.match(rReadOne.reply, /1 条标为主人已读/);
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForOwner, 1);
+
+    // 2d. QQ /农场 日志 已读 全部 清空剩余主人未读
+    const rReadAll = await ext.commands['/农场']({ ...qqCtx, args: '日志 已读 全部' });
+    assert.equal(rReadAll.handled, true);
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForOwner, 0);
+
+    // 3. 猫猫未读日志（#1 帮我看草莓, #2 记得补水, #5 farmLogC）
+    //    用户只说「去看看日志并把第1条标已读」（未提农场二字）也应精准触发并保留未读等猫猫主动勾选
+    const wakeLogRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      config: cfg,
+      isOwnerSession: true,
+      recentUserText: '去看看日志并把#1标已读',
+    });
+    assert.equal(wakeLogRes.skip, false);
+    assert.equal(typeof wakeLogRes.extraPrompt, 'string');
+    assert.ok(wakeLogRes.extraPrompt.length <= 495);
+    assert.match(wakeLogRes.extraPrompt, /#1\(/);
+    assert.match(wakeLogRes.extraPrompt, /\[农场操作:已读/);
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForCat, 3);
+
+    // 非主人/群聊禁止执行 onAfterReply
+    const grpReply = await ext.hooks.onAfterReply({
+      sessionKey: 'qq:group:123456',
+      triggerIsOwner: false,
+      triggerUserId: '123456',
+      config: cfg,
+      messages: ['[农场操作:已读]'],
+    });
+    assert.equal(grpReply.executedCount, 0);
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForCat, 3);
+
+    // 猫猫在回复里只勾选 #1 标已读并回一条留言
+    const afterPartial = await ext.hooks.onAfterReply({
+      sessionKey: 'qq:private:2032740452',
+      triggerIsOwner: true,
+      triggerUserId: '2032740452',
+      config: cfg,
+      messages: ['我看好第一条啦～\n[农场操作:已读 1]\n[农场操作:留言 晚上我来照看草莓]'],
+    });
+    assert.equal(afterPartial.executedCount, 2);
+    assert.match(afterPartial.receiptText, /#1/);
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForCat, 2);
+    assert.match(sentTexts[sentTexts.length - 1] || '', /#1/);
+
+    // 确认只生成了 1 条猫猫留言日志且带 ai-reply
+    const uiAfterNote = await ext.actions.uiState.run({ config: cfg });
+    const noteLogs = uiAfterNote.logs.filter((x) => x.summary.includes('晚上我来照看草莓'));
+    assert.equal(noteLogs.length, 1);
+    assert.equal(noteLogs[0].source, 'ai-reply');
+    assert.equal(noteLogs[0].readByCat, true);
+    assert.equal(noteLogs[0].readByOwner, false);
+
+    // 猫猫全部标已读
+    const afterAll = await ext.hooks.onAfterReply({
+      sessionKey: 'qq:private:2032740452',
+      triggerIsOwner: true,
+      triggerUserId: '2032740452',
+      config: cfg,
+      messages: ['剩下的也全都读完啦！\n[农场操作:已读]'],
+    });
+    assert.equal(afterAll.executedCount, 1);
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForCat, 0);
+
+    // 新增一条主人留言，验证 actions.markLogsRead 也能单独由猫猫标已读
+    await ext.actions.uiAction.run({ config: cfg, payload: { type: 'note', text: '再检查一次' } });
+    assert.equal((await ext.actions.uiState.run({ config: cfg })).unreadLogsForCat, 1);
+    const actMarkRes = await ext.actions.markLogsRead.run({ config: cfg, payload: { reader: 'cat' } });
+    assert.equal(actMarkRes.ok, true);
+    assert.equal(actMarkRes.unreadLogsForCat, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
