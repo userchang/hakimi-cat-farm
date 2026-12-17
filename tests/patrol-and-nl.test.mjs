@@ -122,7 +122,7 @@ test('自然语言意图识别与 QQ 群聊零干扰硬隔离', async () => {
     });
     assert.deepEqual(wxRes, {});
 
-    // 主人 QQ 私聊自然语言直接触发拍照并拦截交还，无需 / 命令
+    // v1.2.1 策略：只有 /农场 命令走 0-Token，自然语言统一放行交由大模型通过 onBeforeWake + onAfterReply 精准操控
     const privRes = await ext.hooks.onMessage({
       sessionKey: 'qq:private:10001',
       kind: 'private',
@@ -131,8 +131,18 @@ test('自然语言意图识别与 QQ 群聊零干扰硬隔离', async () => {
       text: '拍一张农场的照片给我',
       config: {},
     });
-    assert.equal(privRes.block, true);
-    assert.match(privRes.reply, /Lv\.1/);
+    assert.deepEqual(privRes, {});
+
+    const slashRes = await ext.commands['/农场']({
+      sessionKey: 'qq:private:10001',
+      kind: 'private',
+      userId: '10001',
+      isOwner: true,
+      args: '帮',
+      config: {},
+    });
+    assert.equal(slashRes.handled, true);
+    assert.match(slashRes.reply, /\/农场/);
     // 系统设置改动（改名、开启/关闭巡园、巡园时刻调整）不写入共同日志，只记录实际农场操作
     const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-logfilter-'));
     try {

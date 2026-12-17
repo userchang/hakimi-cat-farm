@@ -103,7 +103,7 @@ test('缺少 @resvg/resvg-js 时 /农场 降级文字战报，且 setupGuide 符
         throw new Error('connect ECONNREFUSED');
       },
     });
-    assert.equal(ext.version, '1.2.0');
+    assert.equal(ext.version, '1.2.1');
     assert.equal(ext.capabilities.includes('process'), false);
 
     const guide = await ext.setupGuide({ config: { onebotHttpUrl: 'http://127.0.0.1:1', webUiPort: 0 } });

@@ -4,10 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createCatFarmExtension } from '../index.mjs';
-import { parseAiPurchaseDirectives, parseNaturalFarmCommand } from '../src/commands/natural-language.mjs';
+import {
+  parseAiFarmDirectives,
+  parseAiPurchaseDirectives,
+  parseNaturalFarmCommand,
+} from '../src/commands/natural-language.mjs';
 import { createFarmCommandHandler } from '../src/commands/router.mjs';
 import { buyShopItem, formatShopText } from '../src/engine/actions.mjs';
 import { createInitialFarmState } from '../src/engine/state.mjs';
+import { isResvgAvailable, renderFarmPosterPng } from '../src/render/png-renderer.mjs';
 import { createFarmStorage } from '../src/storage.mjs';
 
 test('商店文本与 /农场 买 统一购买指令（种子/花盆/设施）', async () => {
@@ -121,7 +126,8 @@ test('onBeforeWake 商店上下文注入、Lv.1/Lv.4 字符上限控制与多轮
     assert.match(lv1Res.extraPrompt, /猫币/);
     assert.match(lv1Res.extraPrompt, /草莓8/);
     assert.match(lv1Res.extraPrompt, /素陶盆24/);
-    assert.match(lv1Res.extraPrompt, /\[农场购买:买种 作物 数量\]/);
+    assert.match(lv1Res.extraPrompt, /严禁调生图冒充农场拍照/);
+    assert.match(lv1Res.extraPrompt, /\[农场操作:买种 作物 数量\]/);
 
     // 2. 多轮续接：5 分钟内同一私聊发「那就帮我买两包吧」仍能收到商店上下文
     fakeNow += 60_000;
@@ -133,7 +139,7 @@ test('onBeforeWake 商店上下文注入、Lv.1/Lv.4 字符上限控制与多轮
       recentUserText: '那就帮我买两包吧',
     });
     assert.equal(typeof followupRes.extraPrompt, 'string');
-    assert.match(followupRes.extraPrompt, /\[农场购买:买种 作物 数量\]/);
+    assert.match(followupRes.extraPrompt, /\[农场操作:买种 作物 数量\]/);
 
     // 超过 5 分钟 TTL 后不再误触发纯口语续接
     fakeNow += 6 * 60_000;
@@ -165,7 +171,7 @@ test('onBeforeWake 商店上下文注入、Lv.1/Lv.4 字符上限控制与多轮
     assert.match(lv4Res.extraPrompt, /星空铃兰14/);
     assert.match(lv4Res.extraPrompt, /留景盆120/);
     assert.match(lv4Res.extraPrompt, /育苗灯120/);
-    assert.ok(lv4Res.extraPrompt.endsWith('勿只口头说已买)。'));
+    assert.ok(lv4Res.extraPrompt.endsWith('勿只口头答应)。'));
 
     // 4. 群聊 / 微信 / 非主人私聊绝不注入
     const grpRes = await ext.hooks.onBeforeWake({
@@ -276,7 +282,7 @@ test('parseAiPurchaseDirectives 与 onAfterReply 基米代购闭环、余额不�
     assert.equal(buyRes.changedCount, 2);
     assert.equal(buyRes.receiptSent, true);
     assert.equal(sentTexts.length, 1);
-    assert.match(sentTexts[0].body.message[0].data.text, /猫猫农场代购回执/);
+    assert.match(sentTexts[0].body.message[0].data.text, /猫猫农场操作回执/);
     assert.match(sentTexts[0].body.message[0].data.text, /当前剩余猫币：60/);
 
     const stAfter = await ext.actions.uiState.run({ config: cfg });
@@ -313,6 +319,139 @@ test('parseAiPurchaseDirectives 与 onAfterReply 基米代购闭环、余额不�
     assert.equal(buyAction.ok, true);
     assert.equal(buyAction.changed, true);
     assert.equal(buyAction.coins, 52);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('内置 WASM 离线 PNG 渲染、改名防覆盖、与全操作 [农场操作:...] 拍照/播种闭环', async () => {
+  // 1. 验证内置 @resvg/resvg-wasm 无需任何原生 .node 即可离线输出高清 960x760 PNG
+  assert.equal(isResvgAvailable(), true);
+  const nowMs = new Date('2026-12-17T15:00:00+08:00').getTime();
+  const wasmState = createInitialFarmState({ farmName: 'WASM渲染花园', nowMs });
+  const wasmRendered = renderFarmPosterPng(wasmState, {}, nowMs, { preferBackend: 'wasm' });
+  assert.equal(wasmRendered.backend, 'wasm');
+  assert.equal(wasmRendered.width, 960);
+  assert.equal(wasmRendered.height, 760);
+  assert.deepEqual(wasmRendered.pngBuffer.subarray(0, 4), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  assert.ok(wasmRendered.pngBuffer.length > 10_000);
+
+  // 2. 验证自定义农场名在插件升级/配置触发时绝不被覆盖
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-v121-full-'));
+  const sentPayloads = [];
+  const fakeFetch = async (url, init) => {
+    sentPayloads.push({ url, body: JSON.parse(init.body) });
+    return {
+      ok: true,
+      json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 303 } }),
+    };
+  };
+
+  try {
+    let fakeNow = nowMs;
+    const ext = createCatFarmExtension({
+      storageDir: tmpDir,
+      nowFn: () => fakeNow,
+      fetchImpl: fakeFetch,
+    });
+
+    // 先通过 /农场 改名 修改名称
+    await ext.commands['/农场']({
+      sessionKey: 'qq:private:10001',
+      kind: 'private',
+      userId: '10001',
+      isOwner: true,
+      args: '改名 小橘的向日葵秘密基地',
+      config: {},
+    });
+
+    // 模拟更新后配置下发空 farmName 或旧默认名「哈基米的向阳小菜园」
+    await ext.hooks.onConfigChange({ config: { farmName: '', patrolTimes: '09:00,19:00' } });
+    await ext.hooks.onConfigChange({ config: { farmName: '哈基米的向阳小菜园', patrolTimes: '10:00,20:00' } });
+    const stAfterDefaultCfg = await ext.actions.uiState.run({ config: {} });
+    assert.equal(stAfterDefaultCfg.state.farmName, '小橘的向日葵秘密基地');
+
+    // 显式在插件设置填入新名字，才会更新；随后改其他配置也不会回滚
+    await ext.hooks.onConfigChange({ config: { farmName: '新设置名字', patrolTimes: '08:00' } });
+    assert.equal((await ext.actions.uiState.run({ config: {} })).state.farmName, '新设置名字');
+    await ext.actions.uiAction.run({ config: {}, payload: { type: 'rename', name: '最终工作台改名' } });
+    await ext.hooks.onConfigChange({ config: { farmName: '新设置名字', patrolTimes: '09:30' } });
+    assert.equal((await ext.actions.uiState.run({ config: {} })).state.farmName, '最终工作台改名');
+
+    // 3. 验证 onBeforeWake 常规/拍照/播种场景携带严禁生图红线、空地与种子包，及 5 分钟续接
+    const wakePlant = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:10001',
+      reason: 'qq:new_messages',
+      config: {},
+      isOwnerSession: true,
+      recentUserText: '帮我看看最终工作台改名现在空地和种子，想种点草莓',
+    });
+    assert.equal(typeof wakePlant.extraPrompt, 'string');
+    assert.ok(wakePlant.extraPrompt.length <= 420);
+    assert.match(wakePlant.extraPrompt, /严禁调生图冒充农场拍照/);
+    assert.match(wakePlant.extraPrompt, /空地:1,1/);
+    assert.match(wakePlant.extraPrompt, /种子包:.*草莓2/);
+    assert.match(wakePlant.extraPrompt, /\[农场操作:拍照\]/);
+    assert.match(wakePlant.extraPrompt, /\[农场操作:种 作物 \[坐标\]\]/);
+
+    // 5 分钟内续发口语化拍照请求仍可命中
+    fakeNow += 120_000;
+    const wakePhotoFollowup = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:10001',
+      reason: 'qq:new_messages',
+      config: {},
+      isOwnerSession: true,
+      recentUserText: '那就帮我拍张照吧',
+    });
+    assert.equal(typeof wakePhotoFollowup.extraPrompt, 'string');
+    assert.match(wakePhotoFollowup.extraPrompt, /\[农场操作:拍照\]/);
+
+    // 4. 验证 parseAiFarmDirectives 覆盖播种/拍照/浇水/收获/商店与占位符过滤
+    const parsedOps = parseAiFarmDirectives([
+      '格式：[农场操作:种 作物 [坐标]]',
+      '帮主人种下草莓并拍照哦~\n[农场操作:种 草莓 1,2]\n[农场操作:种 1行2列 猫草]\n[农场操作:拍照]',
+    ]);
+    assert.equal(parsedOps.length, 3);
+    assert.deepEqual(parsedOps[0], { kind: 'plant', item: '草莓', coord: '1,2', raw: '[农场操作:种 草莓 1,2]' });
+    assert.deepEqual(parsedOps[1], { kind: 'plant', item: '猫草', coord: '1行2列', raw: '[农场操作:种 1行2列 猫草]' });
+    assert.deepEqual(parsedOps[2], { kind: 'photo', raw: '[农场操作:拍照]' });
+
+    // 5. 验证 onAfterReply 真正执行猫猫播种 + 实拍发图到 OneBot
+    const cfgOnebot = { onebotHttpUrl: 'http://127.0.0.1:3000' };
+    const replyRes = await ext.hooks.onAfterReply({
+      sessionKey: 'qq:private:10001',
+      triggerIsOwner: true,
+      triggerUserId: '10001',
+      messages: ['好呀，已经帮你在2行1列种下草莓、1行2列种下猫草并拍好最新照片啦！\n[农场操作:种 草莓 1,2]\n[农场操作:种 1行2列 猫草]\n[农场操作:拍照]'],
+      config: cfgOnebot,
+    });
+    assert.equal(replyRes.executedCount, 3);
+    assert.equal(replyRes.changedCount, 2);
+    assert.equal(replyRes.photoSent, true);
+    assert.equal(sentPayloads.length, 1);
+    assert.equal(sentPayloads[0].body.message[0].type, 'image');
+    assert.match(sentPayloads[0].body.message[0].data.file, /^base64:\/\//);
+
+    const stAfterPlant = await ext.actions.uiState.run({ config: {} });
+    assert.equal(stAfterPlant.state.tiles['1,2'].plant.cropId, 'strawberry');
+    assert.equal(stAfterPlant.state.tiles['2,1'].plant.cropId, 'catgrass');
+    assert.equal(stAfterPlant.state.seedPacks.strawberry, 1);
+    assert.equal(stAfterPlant.state.seedPacks.catgrass, 2);
+    assert.equal(stAfterPlant.logs[0].actor, 'cat');
+    assert.equal(stAfterPlant.logs[0].source, 'ai-reply');
+    assert.equal(stAfterPlant.logs[0].action, 'plant');
+
+    // 6. 验证单独 [农场操作:拍照] 同样直接发实拍 PNG
+    const photoOnlyRes = await ext.hooks.onAfterReply({
+      sessionKey: 'qq:private:10001',
+      triggerIsOwner: true,
+      triggerUserId: '10001',
+      messages: ['拍好啦~\n[农场操作:拍照]'],
+      config: cfgOnebot,
+    });
+    assert.equal(photoOnlyRes.executedCount, 1);
+    assert.equal(photoOnlyRes.photoSent, true);
+    assert.equal(sentPayloads.length, 2);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
