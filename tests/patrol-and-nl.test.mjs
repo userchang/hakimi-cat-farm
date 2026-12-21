@@ -262,3 +262,103 @@ test('onBeforeWake 按 QQ 主人私聊与农场话题门控注入 extraPrompt �
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('hooks.onTick 兼容 agy-hakimipara v4.4.2 定时巡园协议（宽窗口、幂等去重、纯文本降级与 OneBot 发图优先）', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'catfarm-ontick-'));
+  try {
+    let sentPhotoCalls = 0;
+    let mockSendShouldFail = false;
+    const mockFetch = async (url) => {
+      if (String(url).includes('/send_private_msg')) {
+        sentPhotoCalls += 1;
+        if (mockSendShouldFail) {
+          return new Response('server error', { status: 500 });
+        }
+        return new Response(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: 42 } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const morning0900 = new Date('2026-12-21T09:00:10+08:00').getTime();
+    const morning0908 = new Date('2026-12-21T09:08:00+08:00').getTime();
+    const morning0911 = new Date('2026-12-21T09:11:00+08:00').getTime();
+    const evening2005 = new Date('2026-12-21T20:05:00+08:00').getTime();
+
+    const ext = createCatFarmExtension({ storageDir: tmpDir, fetchImpl: mockFetch });
+    const baseCfg = {
+      farmName: '测试巡园菜园',
+      autoCareMode: 'off',
+      patrolTimes: '09:00,20:00',
+      patrolCondition: 'on_need',
+      patrolActions: 'water,harvest',
+    };
+
+    // 1. off 模式直接返回空 deliveries
+    const offRes = await ext.hooks.onTick({ nowMs: morning0900, config: baseCfg });
+    assert.deepEqual(offRes, { deliveries: [] });
+
+    // 2. 开启巡园，但超出 +10 分钟窗口 (09:11) 不触发
+    const patrolCfg = { ...baseCfg, autoCareMode: 'ai-patrol' };
+    const outOfWindowRes = await ext.hooks.onTick({ nowMs: morning0911, config: patrolCfg });
+    assert.deepEqual(outOfWindowRes, { deliveries: [] });
+
+    // 3. 制造待办作物并在 09:08（宽窗口内）触发 -> 执行照料、记录 slotKey、返回 v4.4.2 合规纯文本（无 imagePath、<= 500 字）
+    await ext.actions.uiAction.run({ config: patrolCfg, payload: { type: 'plant', crop: 'strawberry', coord: '1,1' } });
+    const ownerJsonPath = path.join(tmpDir, 'owner.json');
+    const stData = JSON.parse(fs.readFileSync(ownerJsonPath, 'utf8'));
+    stData.tiles['1,1'].moisture = 18;
+    stData.tiles['1,1'].plant.harvestReadyRounds = 1;
+    stData.autoCare.modeOverride = 'ai-patrol';
+    stData.autoCare.patrolTimes = ['09:00', '20:00'];
+    stData.autoCare.patrolActions = { water: true, harvest: true, compost: false };
+    fs.writeFileSync(ownerJsonPath, JSON.stringify(stData, null, 2));
+
+    const tickRes = await ext.hooks.onTick({ nowMs: morning0908, config: patrolCfg });
+    assert.equal(Array.isArray(tickRes.deliveries), true);
+    assert.equal(tickRes.deliveries.length, 1);
+    assert.equal(tickRes.deliveries[0].target, 'owner_private');
+    assert.equal(Object.hasOwn(tickRes.deliveries[0], 'imagePath'), false);
+    assert.ok(tickRes.deliveries[0].text.length > 0 && tickRes.deliveries[0].text.length <= 500);
+    assert.match(tickRes.deliveries[0].text, /巡园战报/);
+
+    const stAfter = JSON.parse(fs.readFileSync(ownerJsonPath, 'utf8'));
+    assert.equal(stAfter.autoCare.lastPatrolSlotKey, '2026-12-21_09:00');
+    assert.equal(stAfter.tiles['1,1'].plant.harvestReadyRounds, 0);
+    assert.ok(stAfter.tiles['1,1'].moisture >= 50);
+
+    // 4. 同一槽位重复调用幂等返回空
+    const dupRes = await ext.hooks.onTick({ nowMs: morning0908 + 30_000, config: patrolCfg });
+    assert.deepEqual(dupRes, { deliveries: [] });
+
+    // 5. 配置 ownerQqForWebPhoto + onebotHttpUrl 且发图成功时：直发照片并返回空 deliveries 防止重复文字
+    stAfter.tiles['1,1'].moisture = 18;
+    fs.writeFileSync(ownerJsonPath, JSON.stringify(stAfter, null, 2));
+    const photoCfg = {
+      ...patrolCfg,
+      ownerQqForWebPhoto: '10001',
+      onebotHttpUrl: 'http://127.0.0.1:3000',
+      onebotAccessToken: 'mock-tok',
+    };
+    const photoRes = await ext.hooks.onTick({ nowMs: evening2005, config: photoCfg });
+    assert.equal(sentPhotoCalls, 1);
+    assert.deepEqual(photoRes, { deliveries: [] });
+
+    // 6. OneBot HTTP 发图失败时自动降级返回纯文本 deliveries
+    const stAfter2 = JSON.parse(fs.readFileSync(ownerJsonPath, 'utf8'));
+    stAfter2.tiles['1,1'].moisture = 18;
+    stAfter2.autoCare.patrolTimes = ['09:00', '20:00', '21:00'];
+    fs.writeFileSync(ownerJsonPath, JSON.stringify(stAfter2, null, 2));
+    mockSendShouldFail = true;
+    const fallbackTime = new Date('2026-12-21T21:02:00+08:00').getTime();
+    const fallbackRes = await ext.hooks.onTick({ nowMs: fallbackTime, config: photoCfg });
+    assert.equal(sentPhotoCalls, 2);
+    assert.equal(fallbackRes.deliveries.length, 1);
+    assert.equal(Object.hasOwn(fallbackRes.deliveries[0], 'imagePath'), false);
+    assert.equal(fallbackRes.deliveries[0].target, 'owner_private');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
