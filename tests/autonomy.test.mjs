@@ -348,3 +348,80 @@ test('/农场 自主 指令与 UI patrol_config 持久化自主园长设置', as
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('无坐标 [农场操作:开垦] 自动选择相邻地块，且「看看田」「没看见呀」触发带 <cat-reply> 提醒的注入', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cf-unlock-topic-'));
+  let nowMs = new Date('2026-12-26T13:20:00+08:00').getTime();
+  try {
+    const ext = createCatFarmExtension({ storageDir: tmpDir, nowFn: () => nowMs });
+    const storage = createFarmStorage({ dataDir: tmpDir });
+    const cfg = { farmName: '基米花园' };
+
+    const { state } = storage.loadOwnerFarm({ farmNameFallback: cfg.farmName, nowMs });
+    state.coins = 100;
+    storage.saveOwnerFarm(state);
+
+    // 1. 解析并执行无坐标 [农场操作:开垦]
+    const parsed = parseAiFarmDirectives('[农场操作:开垦]\n[农场操作:拍照]');
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].kind, 'unlock');
+    assert.equal(parsed[0].coord, '');
+
+    const res = await ext.hooks.onAfterReply({
+      sessionKey: 'qq:private:2032740452',
+      triggerIsOwner: true,
+      messages: ['好耶，开地！\n[农场操作:开垦]'],
+      config: cfg,
+    });
+    assert.equal(res.results[0].ok, true);
+    const after = storage.loadOwnerFarm({ farmNameFallback: cfg.farmName, nowMs }).state;
+    assert.equal(after.tiles['3,1'].unlocked, true);
+    assert.equal(after.coins, 60);
+
+    // 2. 话题词「看看田」与后续「没看见呀」均触发注入并包含 <cat-reply> 内置要求
+    const seeRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      isOwnerSession: true,
+      recentUserText: '看看田',
+      config: cfg,
+    });
+    assert.equal(typeof seeRes.extraPrompt, 'string');
+    assert.ok(seeRes.extraPrompt.length <= 420, `看看田 extraPrompt 超长: ${seeRes.extraPrompt.length}`);
+    assert.match(seeRes.extraPrompt, /<cat-reply>/);
+
+    nowMs += 30_000;
+    const missRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      isOwnerSession: true,
+      recentUserText: '没看见呀',
+      config: cfg,
+    });
+    assert.equal(typeof missRes.extraPrompt, 'string');
+    assert.ok(missRes.extraPrompt.length <= 420, `没看见呀 extraPrompt 超长: ${missRes.extraPrompt.length}`);
+    assert.match(missRes.extraPrompt, /<cat-reply>/);
+
+    const shopRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      isOwnerSession: true,
+      recentUserText: '卖果子买点种子',
+      config: cfg,
+    });
+    assert.ok(shopRes.extraPrompt.length <= 495, `商店 extraPrompt 超长: ${shopRes.extraPrompt.length}`);
+    assert.match(shopRes.extraPrompt, /<cat-reply>/);
+
+    const logRes = await ext.hooks.onBeforeWake({
+      sessionKey: 'qq:private:2032740452',
+      reason: 'qq:new_messages',
+      isOwnerSession: true,
+      recentUserText: '看看农场日志',
+      config: cfg,
+    });
+    assert.ok(logRes.extraPrompt.length <= 495, `日志 extraPrompt 超长: ${logRes.extraPrompt.length}`);
+    assert.match(logRes.extraPrompt, /<cat-reply>/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

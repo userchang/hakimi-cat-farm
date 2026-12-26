@@ -313,7 +313,6 @@ function parseDirectiveBody(body, { defaultToBuy = false } = {}) {
 
   if (['开垦', '开地', 'unlock'].includes(head)) {
     const coord = rest.map((t) => extractCoordToken(t)).find(Boolean) || '';
-    if (!coord) return null;
     return { kind: 'unlock', coord };
   }
 

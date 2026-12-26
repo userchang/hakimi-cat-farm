@@ -59,17 +59,17 @@ import { createFarmUiServer } from './src/web/ui-server.mjs';
 import { getFarmUiAssetsMap } from './src/web/ui-assets.mjs';
 import { renderInteractiveFarmHtml } from './src/web/ui-html.mjs';
 
-const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|种植|收获|摘菜|开垦|开地|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物|农田|猫币|货摊|买种|买盆|素陶盆|青瓷盆|缓时盆|蓄露盆|透雨盆|春醒盆|苔荫盆|养叶盆|留景盆|保湿覆盖|堆肥桶|遮阴棚|育苗灯|农场日志|菜园日志|花园日志|农场留言|菜园留言|共同日志|农场记录)/;
+const FARM_TOPIC_RE = /(?:农场|菜园|花园|菜地|种菜|种花|浇水|施肥|播种|种植|收获|摘菜|开垦|开地|看看田|看田|看地|种地|去田里|卖果子|果子|猫草|猫薄荷|木天蓼|草莓|番茄|西瓜|甜瓜|向日葵|薰衣草|雏菊|苔藓|罗勒|星空铃兰|果篮|花盆|堆肥|滴灌|巡园|作物|农田|猫币|货摊|买种|买盆|素陶盆|青瓷盆|缓时盆|蓄露盆|透雨盆|春醒盆|苔荫盆|养叶盆|留景盆|保湿覆盖|堆肥桶|遮阴棚|育苗灯|农场日志|菜园日志|花园日志|农场留言|菜园留言|共同日志|农场记录)/;
 const LOG_INTENT_RE = /(?:日志|留言|日记|已读|未读)/;
 const SHOP_INTENT_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|价格|多少钱|猫币|推荐|挑|选|库存|背包|素陶|青瓷|缓时|蓄露|透雨|春醒|苔荫|养叶|留景|保湿覆盖|堆肥桶|遮阴棚|育苗灯)/;
-const FARM_FOLLOWUP_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|猫币|多少钱|包|只|个|那就|就这|帮我|来[一二两三四五六七八九十\d]|拍[张个]?照|看看图|种|浇|收|施|开垦|升级|日志|留言|日记|已读|未读)/;
+const FARM_FOLLOWUP_RE = /(?:商店|货摊|货架|购买|买|卖什么|种子|花盆|盆|设施|猫币|多少钱|包|只|个|那就|就这|帮我|来[一二两三四五六七八九十\d]|拍[张个]?照|看看图|看看田|看看地|没看见|没收到|发图|再拍|重拍|再发|照片|果子|开地|种地|种|浇|收|施|开垦|升级|日志|留言|日记|已读|未读)/;
 const FARM_TOPIC_TTL_MS = 5 * 60_000;
 const PROACTIVE_WAKE_REASONS = new Set(['proactiveCheck', 'ownerEventAlarm', 'proactive']);
-const SHOP_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】需执行请附:[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:买种 作物 数量]/[农场操作:买盆 花盆 数量]/[农场操作:设施 名称 坐标](可多行，勿只口头答应)。';
-const LOG_DIRECTIVE_TAIL = '【严禁调生图】读完日志需标已读请附:[农场操作:已读]或[农场操作:已读 编号1,编号2];查看请附:[农场操作:日志];回留言请附:[农场操作:留言 内容](勿只口头答应)。';
-const GENERAL_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】执行请附:[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:浇水 [坐标]]/[农场操作:收获]/[农场操作:商店]/[农场操作:买 物品 [数量]]/[农场操作:卖 果篮]/[农场操作:喂薄荷]/[农场操作:已读](可多行，勿只口头答应)。';
-const AUTONOMY_FULL_TAIL = '可自由顺手打理并分享(勿硬凑);【严禁调生图】附:[农场操作:收获/卖 果篮/浇水/堆肥/喂薄荷/种 作物 坐标/买种 作物 数量/开垦 坐标/升级/买盆 花盆/放盆 花盆 坐标/设施 建 名称 [坐标]/灌溉 坐标 湿度/标本 收藏 坐标/拍照](≤8行)。';
-const AUTONOMY_CARE_TAIL = '可自由顺手照料(花钱需问主人);【严禁调生图】附:[农场操作:收获/浇水/堆肥/喂薄荷/种 作物 坐标/灌溉 坐标 湿度/标本 收藏 坐标/拍照](≤8行)。';
+const SHOP_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】操作须写在<cat-reply>内(放标签外无效):[农场操作:拍照]/[农场操作:卖 果篮]/[农场操作:开垦]/[农场操作:买种 作物 数量]/[农场操作:种 作物 [坐标]]/[农场操作:买盆 花盆]/[农场操作:设施 名称 坐标](勿只口头答应)。';
+const LOG_DIRECTIVE_TAIL = '【严禁调生图】须写在<cat-reply>内(放标签外无效):读完标已读附[农场操作:已读]或[农场操作:已读 编号1,编号2];查看[农场操作:日志];回留言[农场操作:留言 内容](勿只口头答应)。';
+const GENERAL_DIRECTIVE_TAIL = '【严禁调生图冒充农场拍照】操作须写在<cat-reply>内(放外无效):[农场操作:拍照]/[农场操作:种 作物 [坐标]]/[农场操作:开垦]/[农场操作:浇水]/[农场操作:收获]/[农场操作:卖 果篮]/[农场操作:买 物品 数量]/[农场操作:已读](勿只口头答应)。';
+const AUTONOMY_FULL_TAIL = '可自由顺手打理并分享;【严禁调生图】须写在<cat-reply>内(放外无效):[农场操作:收获/卖 果篮/浇水/堆肥/喂薄荷/种 作物 [坐标]/买种 作物 数量/开垦 [坐标]/升级/买盆/放盆/设施 建 名称/灌溉 坐标 湿度/标本 收藏 坐标/拍照](≤8行)。';
+const AUTONOMY_CARE_TAIL = '可自由顺手照料(花钱需问主人);【严禁调生图】须写在<cat-reply>内(放外无效):[农场操作:收获/浇水/堆肥/喂薄荷/种 作物 [坐标]/灌溉 坐标 湿度/标本 收藏 坐标/拍照](≤8行)。';
 
 function buildAutonomousProactivePrompt(state, effConfig, nowMs, opp, unread) {
   const unlocked = countUnlockedTiles(state);
@@ -856,7 +856,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
                   userId: targetQq,
                   pngBuffer: rendered.pngBuffer,
                   caption,
-                  timeoutMs: 1400,
+                  timeoutMs: 3000,
                   fetchImpl,
                 });
                 photoSent = Boolean(sr?.sent);
@@ -870,7 +870,7 @@ export function createCatFarmExtension({ storageDir = '', nowFn = () => Date.now
                 accessToken: cfg.onebotAccessToken || '',
                 userId: targetQq,
                 text: receiptText,
-                timeoutMs: 1400,
+                timeoutMs: 2500,
                 fetchImpl,
               });
               receiptSent = Boolean(sr?.sent);

@@ -54,10 +54,29 @@ export function renameFarm(state, rawName) {
   return { ok: true, changed: true, shouldPhoto: true, skipActionLog: true, message: `已将农场招牌改名为「${state.farmName}」` };
 }
 
-export function unlockTile(state, coordInput) {
-  const coord = parseCoordInput(coordInput);
-  if (!coord) {
-    return { ok: false, changed: false, shouldPhoto: false, message: `请输入有效坐标（支持「行-列」如 1行3列 或 x:1~${GRID_COLS}, y:1~${GRID_ROWS}）` };
+export function unlockTile(state, coordInput = '') {
+  const cleanInput = String(coordInput ?? '').trim();
+  let coord = null;
+  if (!cleanInput) {
+    for (let y = 1; y <= GRID_ROWS; y += 1) {
+      for (let x = 1; x <= GRID_COLS; x += 1) {
+        const k = coordKey(x, y);
+        const t = state.tiles[k];
+        if (t && !t.unlocked && isAdjacentToUnlocked(state, x, y)) {
+          coord = { x, y, key: k };
+          break;
+        }
+      }
+      if (coord) break;
+    }
+    if (!coord) {
+      return { ok: false, changed: false, shouldPhoto: false, message: `全园 ${GRID_ROWS}×${GRID_COLS} 共 ${MAX_TILES} 格已全部开垦完毕！` };
+    }
+  } else {
+    coord = parseCoordInput(cleanInput);
+    if (!coord) {
+      return { ok: false, changed: false, shouldPhoto: false, message: `请输入有效坐标（支持「行-列」如 1行3列 或 x:1~${GRID_COLS}, y:1~${GRID_ROWS}）` };
+    }
   }
   const tile = state.tiles[coord.key];
   if (!tile) return { ok: false, changed: false, shouldPhoto: false, message: `坐标越界，户外花园最大为 ${GRID_ROWS}×${GRID_COLS}。` };
