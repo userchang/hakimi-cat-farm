@@ -85,7 +85,10 @@ test('定时与条件巡园：到点命中、同槽防重、条件门控与自�
   assert.equal(ranRes.ran, true);
   assert.equal(ranRes.didReport, true);
   assert.ok(ranRes.actionsDone.length >= 2);
-  assert.match(ranRes.reportText, /巡园战报/);
+  assert.match(ranRes.reportText, /刚去「.+」转了一圈/);
+  assert.match(ranRes.reportText, /浇了水/);
+  assert.match(ranRes.reportText, /收进了果篮/);
+  assert.doesNotMatch(ranRes.reportText, /→|1,1:|×\d|\/农场/);
   assert.equal(state.tiles['1,1'].plant.harvestReadyRounds, 0);
   assert.ok(state.tiles['1,1'].moisture >= 50);
 });
@@ -322,7 +325,10 @@ test('hooks.onTick 兼容 agy-hakimipara v4.4.2 定时巡园协议（宽窗口�
     assert.equal(tickRes.deliveries[0].target, 'owner_private');
     assert.equal(Object.hasOwn(tickRes.deliveries[0], 'imagePath'), false);
     assert.ok(tickRes.deliveries[0].text.length > 0 && tickRes.deliveries[0].text.length <= 500);
-    assert.match(tickRes.deliveries[0].text, /巡园战报/);
+    assert.match(tickRes.deliveries[0].text, /刚去「.+」转了一圈/);
+    assert.match(tickRes.deliveries[0].text, /浇了水/);
+    assert.match(tickRes.deliveries[0].text, /收进了果篮/);
+    assert.doesNotMatch(tickRes.deliveries[0].text, /→|1,1:|×\d|\/农场/);
 
     const stAfter = JSON.parse(fs.readFileSync(ownerJsonPath, 'utf8'));
     assert.equal(stAfter.autoCare.lastPatrolSlotKey, '2026-12-21_09:00');

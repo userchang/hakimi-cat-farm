@@ -7,7 +7,7 @@ import { classifySystemMood, nudgeSystemMood, readSystemMood } from '../src/comp
 import { buildCatCaption } from '../src/commands/persona.mjs';
 import { createFarmCommandHandler } from '../src/commands/router.mjs';
 import { addFarmNote, feedCatnip, harvestCrops } from '../src/engine/actions.mjs';
-import { appendFarmLog, countUnreadLogs, formatFarmLogsForCat, formatFarmLogsText, markLogsRead, MAX_FARM_LOGS, parseLogSeqList, queryFarmLogs } from '../src/engine/logs.mjs';
+import { appendFarmLog, countUnreadLogs, formatFarmLogsForCat, formatFarmLogsText, formatLocalDateKey, markLogsRead, MAX_FARM_LOGS, parseLogSeqList, queryFarmLogs } from '../src/engine/logs.mjs';
 import { createInitialFarmState, normalizeFarmState } from '../src/engine/state.mjs';
 import { buildFarmPosterSvg } from '../src/render/poster-svg.mjs';
 import { createFarmStorage } from '../src/storage.mjs';
@@ -400,6 +400,60 @@ test('双向日志选择性已读：主人 UI/QQ 单条多选已读 + 猫猫读�
     const actMarkRes = await ext.actions.markLogsRead.run({ config: cfg, payload: { reader: 'cat' } });
     assert.equal(actMarkRes.ok, true);
     assert.equal(actMarkRes.unreadLogsForCat, 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('共同日志按日期筛选、放宽 100 条上限与 /农场 日志 今天 / YYYY-MM-DD', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cat-farm-logs-date-'));
+  const day1 = new Date('2026-12-23T12:00:00+08:00').getTime();
+  const day2 = new Date('2026-12-24T12:00:00+08:00').getTime();
+  const day3 = new Date('2026-12-25T12:00:00+08:00').getTime();
+  const key1 = formatLocalDateKey(day1);
+  const key2 = formatLocalDateKey(day2);
+  const key3 = formatLocalDateKey(day3);
+
+  try {
+    const s = createInitialFarmState({ nowMs: day3 });
+    for (let i = 1; i <= 70; i += 1) {
+      appendFarmLog(s, {
+        actor: 'owner',
+        source: 'console',
+        action: 'water',
+        summary: `Day1 记录 ${i}`,
+        nowMs: day1 + i * 1000,
+      });
+    }
+    appendFarmLog(s, { actor: 'cat', source: 'ai-patrol', action: 'harvest', summary: 'Day2 收获草莓', nowMs: day2 });
+    appendFarmLog(s, { actor: 'cat', source: 'ai-patrol', action: 'patrol', summary: 'Day3 晨间巡园', nowMs: day3 });
+
+    // 验证 limit: 100 不再被 50 截断
+    assert.equal(queryFarmLogs(s, { limit: 100 }).length, 72);
+    assert.equal(queryFarmLogs(s, { date: key1, limit: 100 }).length, 70);
+    assert.equal(queryFarmLogs(s, { date: key2, limit: 20 }).length, 1);
+    assert.equal(queryFarmLogs(s, { date: key3, limit: 20 }).length, 1);
+
+    const storage = createFarmStorage({ dataDir: tmpDir });
+    storage.saveOwnerFarm(s);
+    const handler = createFarmCommandHandler({ storage, nowFn: () => day3 });
+    const ctx = {
+      sessionKey: 'qq:private:123456',
+      kind: 'private',
+      userId: '123456',
+      isOwner: true,
+      config: { farmName: '日期筛选园' },
+    };
+
+    const todayRes = await handler.handleCommand({ ...ctx, args: '日志 今天' });
+    assert.match(todayRes.reply, new RegExp(key3));
+    assert.match(todayRes.reply, /Day3 晨间巡园/);
+    assert.doesNotMatch(todayRes.reply, /Day2 收获草莓/);
+
+    const day2Res = await handler.handleCommand({ ...ctx, args: `日志 ${key2}` });
+    assert.match(day2Res.reply, new RegExp(key2));
+    assert.match(day2Res.reply, /Day2 收获草莓/);
+    assert.doesNotMatch(day2Res.reply, /Day3 晨间巡园/);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

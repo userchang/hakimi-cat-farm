@@ -129,6 +129,13 @@ test('可互动 Web UI 服务：Token 鉴权、全量交互操作落盘与 PNG �
     assert.equal(panelRes.ok, true);
     assert.match(panelRes.html, /hakimi-ext-action/);
     assert.match(panelRes.html, /postMessage/);
+    assert.match(panelRes.html, /data-log-date-preset/);
+    assert.match(panelRes.html, /logDateSelect/);
+    assert.match(panelRes.html, /logDateInput/);
+    assert.match(panelRes.html, /data-log-page/);
+    assert.match(panelRes.html, /logPageSizeSelect/);
+    assert.match(panelRes.html, /cf-log-card/);
+    assert.match(panelRes.html, /cf-log-day-hdr/);
     const scriptMatches = [...panelRes.html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
     assert.ok(scriptMatches.length >= 2);
     for (const m of scriptMatches) {
